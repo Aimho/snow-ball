@@ -1,7 +1,8 @@
 import {
   boundPosition, center, dashCooldown, dashCost, dashDuration, dashMinMass, dashMultiplier,
-  foods, isEaten, makePellets, pelletCount, radiusFor, speedFor, startMass,
+  makePellets, pelletCount, speedFor, startMass,
 } from '../../src/rules.js';
+import { advanceBots, claimPellet, fillBots, type Bot } from './bots';
 
 const roomPrefix = 'snowfield-';
 const capacity = 16;
@@ -17,7 +18,15 @@ type Player = {
   dashUntil: number;
   dashReady: number;
 };
-type Field = { seed: number; bits: number[]; players: Player[]; version: number };
+type Field = {
+  seed: number;
+  bits: number[];
+  players: Player[];
+  bots: Bot[];
+  nextBot: number;
+  elapsed: number;
+  version: number;
+};
 type Move = { x: number; y: number; dash: boolean; pellets: number[] };
 
 function spawn(account: string, slot: number, now: number): Player {
@@ -29,21 +38,14 @@ function spawn(account: string, slot: number, now: number): Player {
   };
 }
 
-function crossesPellet(from: Player, to: Player, pellet: { x: number; y: number }, padding: number) {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const lengthSquared = dx * dx + dy * dy;
-  const amount = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1,
-    ((pellet.x - from.x) * dx + (pellet.y - from.y) * dy) / lengthSquared));
-  return Math.hypot(pellet.x - from.x - dx * amount, pellet.y - from.y - dy * amount)
-    <= radiusFor(to.mass) + padding;
-}
-
 async function updateField<T>(roomId: string, mutate: (field: Field) => T | undefined) {
   return $lock(roomId + ':snowfield', async () => {
     const state = await $room.getRoomState(['field']);
     const field = state.field as Field | undefined;
     if (!field) return;
+    field.bots ??= [];
+    field.nextBot ??= 0;
+    field.elapsed ??= 0;
     const result = mutate(field);
     if (result === undefined) return;
     field.version += 1;
@@ -71,6 +73,9 @@ export class Server {
         seed: Math.floor(Math.random() * 4294967296),
         bits: Array(Math.ceil(pelletCount / 32)).fill(0),
         players: [],
+        bots: [],
+        nextBot: 0,
+        elapsed: 0,
         version: 0,
       } });
     });
@@ -82,6 +87,7 @@ export class Server {
       if (field.players.some((player) => player.account === account)) return;
       if (field.players.length >= capacity) throw new Error('Snowfield is full');
       field.players.push(spawn(account, field.players.length, Date.now()));
+      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot);
       return true;
     });
   }
@@ -90,6 +96,20 @@ export class Server {
     if ($sender.account !== account || $sender.roomId !== roomId) return;
     await updateField(roomId, (field) => {
       field.players = field.players.filter((player) => player.account !== account);
+      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot);
+      return true;
+    });
+  }
+
+  async $roomTick(deltaMs: number, roomId: string) {
+    if (!$sender.isTick || $sender.roomId !== roomId || !roomId.startsWith(roomPrefix)) return;
+    if (!Number.isFinite(deltaMs) || deltaMs <= 0) return;
+    await updateField(roomId, (field) => {
+      if (!field.players.length) return;
+      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot);
+      const dt = Math.min(deltaMs, maxFrameMs);
+      field.elapsed += dt;
+      advanceBots(field.bots, field.players, makePellets(field.seed), field.bits, field.elapsed, dt);
       return true;
     });
   }
@@ -125,14 +145,7 @@ export class Server {
 
       if (move.pellets.length) {
         const pellets = makePellets(field.seed);
-        for (const id of move.pellets) {
-          if (!Number.isInteger(id) || id < 0 || id >= pelletCount || isEaten(field.bits, id)) continue;
-          const pellet = pellets[id];
-          const food = foods[pellet.kind];
-          if (!crossesPellet(from, player, pellet, food.size / 2 + 2)) continue;
-          field.bits[id >>> 5] |= 1 << (id & 31);
-          player.mass += food.mass;
-        }
+        for (const id of move.pellets) claimPellet(field.bits, pellets, id, from, player);
       }
       Object.assign(player, boundPosition(player.x, player.y, player.mass));
       field.players[index] = player;

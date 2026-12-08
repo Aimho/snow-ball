@@ -178,18 +178,23 @@ class Snowfield extends Phaser.Scene {
     }
     this.player.mass = own.mass;
     this.otherLayer.clear();
-    const accounts = new Set();
-    for (const target of field.players) {
-      if (target === own) continue;
-      accounts.add(target.account);
-      let remote = this.remote.get(target.account);
+    const bots = field.bots ?? [];
+    const targets = [
+      ...field.players.filter((player) => player !== own)
+        .map((player) => ({ ...player, key: 'player:' + player.account })),
+      ...bots.map((bot) => ({ ...bot, key: 'bot:' + bot.id, name: '🤖 봇 ' + (bot.id + 1) })),
+    ];
+    const visible = new Set();
+    for (const target of targets) {
+      visible.add(target.key);
+      let remote = this.remote.get(target.key);
       if (!remote) {
         const label = this.add.text(target.x, target.y, '', {
           fontFamily: 'system-ui, sans-serif', fontSize: '13px', color: '#15274d',
           fontStyle: 'bold', stroke: '#f4f8ff', strokeThickness: 3,
         }).setOrigin(.5, 0);
         remote = { ...target, label };
-        this.remote.set(target.account, remote);
+        this.remote.set(target.key, remote);
       }
       const blend = 1 - Math.exp(-11 * dt);
       remote.x = Phaser.Math.Linear(remote.x, target.x, blend);
@@ -198,14 +203,14 @@ class Snowfield extends Phaser.Scene {
       remote.heading = target.heading;
       this.drawSnowball(this.otherLayer, remote, true);
       remote.label.setPosition(remote.x, remote.y + radiusFor(remote.mass) + 4)
-        .setText('질량 ' + Math.floor(remote.mass));
+        .setText((target.name ? target.name + ' · ' : '질량 ') + Math.floor(remote.mass));
     }
-    for (const [account, remote] of this.remote) {
-      if (accounts.has(account)) continue;
+    for (const [key, remote] of this.remote) {
+      if (visible.has(key)) continue;
       remote.label.destroy();
-      this.remote.delete(account);
+      this.remote.delete(key);
     }
-    const label = '같은 방 ' + field.players.length + '명';
+    const label = '같은 방 ' + field.players.length + '명 · 봇 ' + bots.length;
     if (roomStatus.textContent !== label) roomStatus.textContent = label;
   }
 

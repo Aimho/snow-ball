@@ -1,3 +1,5 @@
+import { foods, isEaten, makePellets } from '../../src/rules.js';
+
 const room = 'snowfield-0';
 const alice = 'snow-alice';
 const bob = 'snow-bob';
@@ -15,10 +17,43 @@ describe('Shared snowfield', () => {
     player(server, alice);
     const result = await server.syncMove({ x: 2200, y: 2200, dash: false, pellets: [] });
     expect(result.field.players.map((p: any) => p.account)).toEqual([alice, bob]);
+    expect(result.field.bots.length).toBe(18);
     await server.simulateLeave(room, bob);
     player(server, alice);
     const after = await server.syncMove({ x: 2200, y: 2200, dash: false, pellets: [] });
     expect(after.field.players.map((p: any) => p.account)).toEqual([alice]);
+    expect(after.field.bots.length).toBe(19);
+  });
+
+  test('bots move and gain exactly the mass removed from the shared field', async (server) => {
+    await server.simulateJoin(room, alice);
+    player(server, alice);
+    const before = await server.syncMove({ x: 2200, y: 2200, dash: false, pellets: [] });
+    expect(before.field.bots.length).toBe(19);
+
+    // Stop before the first food refill so total collected mass can be checked directly.
+    for (let i = 0; i < 17; i++) await server.simulateTick(room, 200);
+    player(server, alice);
+    const first = await server.syncMove({ x: 2200, y: 2200, dash: false, pellets: [] });
+    const moved = first.field.bots.some((bot: any, i: number) =>
+      bot.x !== before.field.bots[i].x || bot.y !== before.field.bots[i].y);
+    expect(moved).toBe(true);
+    expect(first.player.mass).toBe(10);
+    const growth = first.field.bots.reduce((sum: number, bot: any) => sum + bot.mass - 10, 0);
+    const pellets = makePellets(first.field.seed);
+    const removed = pellets.reduce((sum, pellet, id) =>
+      sum + (isEaten(first.field.bits, id) ? foods[pellet.kind].mass : 0), 0);
+    expect(growth > 0).toBe(true);
+    expect(growth).toBe(removed);
+
+    await server.simulateJoin(room, bob);
+    player(server, alice);
+    const aliceView = await server.syncMove({ x: 2200, y: 2200, dash: false, pellets: [] });
+    player(server, bob);
+    const bobView = await server.syncMove({ x: 2280, y: 2200, dash: false, pellets: [] });
+    expect(bobView.field.bots.length).toBe(18);
+    expect(bobView.field.bots).toEqual(aliceView.field.bots);
+    expect(bobView.field.bits).toEqual(aliceView.field.bits);
   });
 
   test('rejects distant food and clamps a claimed teleport', async (server) => {
