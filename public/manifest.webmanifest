@@ -1,0 +1,9 @@
+{
+  "name": "SNOWBALL.io",
+  "short_name": "SNOWBALL.io",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "theme_color": "#0e1a3a",
+  "background_color": "#0e1a3a"
+}

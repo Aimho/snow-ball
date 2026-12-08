@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0e1a3a">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <title>SNOWBALL.io</title>
+  </head>
+  <body>
+    <section class="rotate-screen" aria-labelledby="rotate-title">
+      <span aria-hidden="true">❄</span>
+      <h2 id="rotate-title">휴대폰을 가로로 돌려주세요</h2>
+      <p>가로 화면으로 바꾸면 눈밭으로 돌아갑니다.</p>
+      <button id="landscape" type="button" hidden>가로 전체화면</button>
+    </section>
+    <main>
+      <header class="masthead">
+        <h1>SNOWBALL<span>.io</span></h1>
+        <button id="reset" type="button" disabled>다시 시작</button>
+      </header>
+      <section class="arena" aria-label="눈덩이 경기장" aria-describedby="controls touch-controls">
+        <div id="game"></div>
+        <div class="mass-hud">
+          <span class="label">질량</span>
+          <strong id="mass">10</strong>
+          <span id="stage">눈송이</span>
+          <progress id="growth" aria-label="다음 성장 단계" max="40" value="0"></progress>
+        </div>
+        <button id="dash" type="button" aria-describedby="dash-state" disabled>
+          <span aria-hidden="true">❄</span> 대시
+        </button>
+        <p id="dash-state" aria-live="polite">질량 20부터</p>
+      </section>
+      <footer>
+        <p id="controls">마우스 · 방향키 · WASD로 이동 <span>SPACE로 대시</span></p>
+        <p id="touch-controls">눈밭을 드래그해 이동 · 대시 버튼으로 가속</p>
+        <ul aria-label="먹이별 질량">
+          <li>❄ +1</li><li>🍬 +3</li><li>🍪 +8</li>
+        </ul>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
