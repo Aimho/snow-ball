@@ -1,6 +1,6 @@
 import { foods, isEaten, makePellets } from '../../src/rules.js';
 
-const room = 'snowfield-0';
+const room = 'snowfield-v2-0';
 const alice = 'snow-alice';
 const bob = 'snow-bob';
 

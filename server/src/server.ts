@@ -4,7 +4,9 @@ import {
 } from '../../src/rules.js';
 import { advanceBots, claimPellet, fillBots, type Bot } from './bots';
 
-const roomPrefix = 'snowfield-';
+// Start a new room generation so rooms created before ticks were enabled
+// cannot accept players without a running bot simulation.
+const roomPrefix = 'snowfield-v2-';
 const capacity = 16;
 const maxFrameMs = 250;
 
