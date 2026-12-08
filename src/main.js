@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { applySnapshot, network } from './network.js';
+import { renderLeaderboard } from './leaderboard.js';
 import {
   boundPosition, center, dashCooldown, dashDuration, dashMinMass, dashMultiplier,
   fieldRadius, foods, isEaten, makePellets, radiusFor, speedFor, startMass,
@@ -197,7 +198,7 @@ class Snowfield extends Phaser.Scene {
     const bots = field.bots ?? [];
     const targets = [
       ...field.players.filter((player) => player !== own && !player.death)
-        .map((player) => ({ ...player, key: 'player:' + player.account })),
+        .map((player) => ({ ...player, key: 'player:' + player.account, name: '플레이어 ' + player.number })),
       ...bots.filter((bot) => !bot.respawnAt)
         .map((bot) => ({ ...bot, key: 'bot:' + bot.id, name: '🤖 봇 ' + (bot.id + 1) })),
     ];
@@ -230,6 +231,7 @@ class Snowfield extends Phaser.Scene {
     }
     const label = '같은 방 ' + field.players.length + '명 · 봇 ' + bots.length;
     if (roomStatus.textContent !== label) roomStatus.textContent = label;
+    renderLeaderboard(field.leaders, own.number);
   }
 
   showDeath(death) {
@@ -300,6 +302,7 @@ class Snowfield extends Phaser.Scene {
     const own = field?.players.find((entry) => entry.account.toLowerCase() === network.account.toLowerCase());
     respawnButton.disabled = !own || this.syncing;
     if (!own) {
+      renderLeaderboard(null);
       if (this.ready) {
         this.pending.clear();
         this.dashUntil = 0;

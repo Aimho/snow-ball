@@ -25,6 +25,10 @@ type Combatant = {
 export const shieldMs = 2000;
 export const botRespawnMs = 1200;
 
+export function compareMass(a: { key: string; mass: number }, b: { key: string; mass: number }) {
+  return b.mass - a.mass || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
 export function safePosition(cells: CombatCell[]) {
   let best = { x: center, y: center };
   let bestClearance = -Infinity;
@@ -49,7 +53,7 @@ export function resolvePredation(cells: Combatant[], elapsed: number) {
   // Freeze eligibility at the start of the tick. Resolve larger attackers first
   // so an already swallowed cell can neither attack nor be awarded twice.
   const ordered = cells.map((actor) => ({ ...actor, mass: actor.cell.mass }))
-    .sort((a, b) => b.mass - a.mass || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    .sort(compareMass);
   const dead = new Set<string>();
   const events: { eater: string; victim: string; name: string; mass: number }[] = [];
   for (const eater of ordered) {

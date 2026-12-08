@@ -54,6 +54,7 @@ describe('Shared snowfield', () => {
     expect(bobView.field.bots.length).toBe(18);
     expect(bobView.field.bots).toEqual(aliceView.field.bots);
     expect(bobView.field.bits).toEqual(aliceView.field.bits);
+    expect(bobView.field.leaders).toEqual(aliceView.field.leaders);
   });
 
   test('rejects distant food and clamps a claimed teleport', async (server) => {
@@ -191,7 +192,41 @@ describe('Server predation and respawn', () => {
     await server.simulateTick(room, 200);
     player(server, bob);
     const playerKill = (await $room.getRoomState()).field;
-    expect(playerKill.players[1].death.killer).toBe('다른 플레이어');
+    expect(playerKill.players[1].death.killer).toBe('플레이어 1');
     expect(playerKill.players[0].mass).toBe(45);
   });
+});
+
+test('publishes a consistent Top 10 across humans and bots, excluding defeated cells', async (server) => {
+  await server.simulateJoin(room, alice);
+  await server.simulateJoin(room, bob);
+  player(server, alice);
+  const { field } = await $room.getRoomState();
+  Object.assign(field.players[0], { mass: 76, x: 1800, y: 1800 });
+  Object.assign(field.players[1], { mass: 51, x: 2800, y: 2200 });
+  for (const bot of field.bots) Object.assign(bot, { x: 3400, y: 3000, nextDecision: 99999 });
+  field.bots[0].mass = 90;
+  field.bots[1].mass = 100;
+  field.bots[1].respawnAt = 1400;
+  field.bots[2].mass = 51.5;
+  await $room.updateRoomState({ field });
+  const first = await server.syncMove({ life: 0, x: 1800, y: 1800, dash: false, pellets: [] });
+  player(server, bob);
+  const second = await server.syncMove({ life: 0, x: 2800, y: 2200, dash: false, pellets: [] });
+  expect(first.field.leaders.length).toBe(10);
+  expect(second.field.leaders).toEqual(first.field.leaders);
+  expect(second.field.leaders.slice(0, 4)).toEqual([
+    { kind: 'bot', number: 1, mass: 90 },
+    { kind: 'player', number: 1, mass: 76 },
+    { kind: 'bot', number: 3, mass: 51 },
+    { kind: 'player', number: 2, mass: 51 },
+  ]);
+  const after = (await $room.getRoomState()).field;
+  after.players[0].death = { killer: '봇 1', rank: 2, peak: 76, survivedMs: 0 };
+  await $room.updateRoomState({ field: after });
+  await server.simulateTick(room, 200);
+  player(server, bob);
+  const leaders = (await $room.getRoomState()).field.leaders;
+  expect(leaders.some((row: any) => row.kind === 'player' && row.number === 1)).toBe(false);
+  expect(leaders.some((row: any) => row.kind === 'bot' && row.number === 2)).toBe(false);
 });

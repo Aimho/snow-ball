@@ -60,6 +60,46 @@ button:disabled { color: #d0e3ff; cursor: default; }
 .mass-hud strong { font-size: 31px; line-height: 1.12; }
 #stage { color: var(--gold); font-size: 13px; }
 progress { grid-column: 1 / -1; width: 100%; height: 8px; accent-color: var(--aurora); }
+.leaderboard {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  bottom: auto;
+  display: flex;
+  flex-direction: column;
+  width: 188px;
+  max-height: calc(100% - 108px);
+  padding: 10px;
+  border-radius: var(--round);
+  background: #15274d;
+}
+.leaderboard[hidden] { display: none; }
+.leaderboard h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 5px;
+  padding-inline: 4px;
+  font-size: 14px;
+  color: var(--gold);
+}
+.leaderboard h2 span { font-size: 10px; color: var(--ice); margin-inline-start: auto; }
+.leaderboard ol { min-height: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; margin: 0; padding: 0; }
+.leaderboard ol:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.leaderboard li {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.leaderboard li[aria-current] { color: var(--aurora); background: #244365; }
+.leaderboard li:first-child .rank { color: var(--gold); }
+.leaderboard .rank { text-align: right; color: var(--ice); }
+.leaderboard .leader-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #dash {
   position: absolute;
   right: 16px;
@@ -122,6 +162,9 @@ footer ul { display: flex; gap: 16px; padding: 0; list-style: none; }
   h1 { font-size: clamp(24px, 5.5vh, 38px); }
   .arena { height: auto; min-height: 0; margin-top: 4px; border-radius: 14px; }
   .mass-hud { left: 10px; top: 10px; }
+  .leaderboard { width: 134px; right: 10px; top: 10px; padding: 6px; max-height: calc(100% - 96px); }
+  .leaderboard h2 { font-size: 12px; margin-bottom: 3px; }
+  .leaderboard li { font-size: 11px; gap: 4px; padding-block: 2px; }
   footer { padding-top: 4px; font-size: 12px; }
 }
 @media (max-width: 420px) {
