@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.*.local
+.deployed
+.agent8.lock
+.verse8-preview.log

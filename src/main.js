@@ -1,9 +1,11 @@
 import Phaser from 'phaser';
+import { applySnapshot, network } from './network.js';
+import {
+  boundPosition, center, dashCooldown, dashDuration, dashMinMass, dashMultiplier,
+  fieldRadius, foods, isEaten, makePellets, radiusFor, speedFor, startMass,
+} from './rules.js';
 import './style.css';
 
-const fieldRadius = 2000;
-const center = 2200;
-const startMass = 10;
 const stages = [
   { mass: 10, name: '눈송이' },
   { mass: 50, name: '눈뭉치' },
@@ -11,20 +13,13 @@ const stages = [
   { mass: 500, name: '거대 눈사람' },
   { mass: 1000, name: '왕관 눈사람' },
 ];
-const foods = [
-  { mass: 1, color: 0x83b8dd, size: 4 },
-  { mass: 3, color: 0xe63946, size: 7 },
-  { mass: 8, color: 0xbf742d, size: 8 },
-];
-const openingTrail = [
-  [44, 0, 0], [69, -5, 0], [95, 0, 1], [123, 6, 2], [152, 9, 0],
-];
 const massLabel = document.querySelector('#mass');
 const stageLabel = document.querySelector('#stage');
 const growthMeter = document.querySelector('#growth');
 const dashButton = document.querySelector('#dash');
 const dashStatus = document.querySelector('#dash-state');
 const resetButton = document.querySelector('#reset');
+const roomStatus = document.querySelector('#room-status');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const portraitTouch = matchMedia('(pointer: coarse) and (orientation: portrait)');
 const landscapeButton = document.querySelector('#landscape');
@@ -41,15 +36,12 @@ if (document.fullscreenEnabled && typeof screen.orientation?.lock === 'function'
   });
 }
 
-function radiusFor(mass) {
-  return 4 * Math.sqrt(mass);
-}
-
 class Snowfield extends Phaser.Scene {
   create() {
     this.drawField();
     this.foodLayer = this.add.graphics();
     this.trailLayer = this.add.graphics();
+    this.otherLayer = this.add.graphics();
     this.playerLayer = this.add.graphics();
     this.camera = this.cameras.main;
     this.camera.setBounds(0, 0, center * 2, center * 2);
@@ -66,35 +58,39 @@ class Snowfield extends Phaser.Scene {
     });
     this.game.canvas.addEventListener('pointerleave', () => { this.mouseSteering = false; });
     dashButton.addEventListener('click', () => { this.dashRequested = true; });
-    resetButton.addEventListener('click', () => this.reset());
-    resetButton.disabled = false;
-    this.reset();
-  }
-
-  reset() {
+    resetButton.addEventListener('click', () => void this.reset());
     this.player = { x: center, y: center, mass: startMass, heading: 0 };
     this.dashUntil = this.dashReadyAt = this.dashAngle = this.nextTrail = 0;
     this.dashRequested = this.mouseSteering = false;
     this.trail = [];
-    this.pellets = openingTrail.map(([x, y, kind]) => ({ x: center + x, y: center + y, kind }));
-    while (this.pellets.length < 600) this.pellets.push(this.spawnFood(190));
-    this.drawFood();
-    this.camera.setZoom(1);
+    this.pending = new Set();
+    this.remote = new Map();
+    this.pellets = [];
+    this.bits = [];
+    this.nextSync = 0;
     this.camera.centerOn(center, center);
-    this.drawPlayer();
-    this.updateHud(0);
+    this.drawSnowball(this.playerLayer, this.player);
   }
 
-  spawnFood(clearance) {
-    let x, y;
-    do {
-      const angle = Math.random() * Math.PI * 2;
-      const distance = Math.sqrt(Math.random()) * (fieldRadius - 24);
-      x = center + Math.cos(angle) * distance;
-      y = center + Math.sin(angle) * distance;
-    } while (Math.hypot(x - this.player.x, y - this.player.y) < clearance);
-    const roll = Math.random();
-    return { x, y, kind: roll < .8 ? 0 : roll < .95 ? 1 : 2 };
+  async reset() {
+    if (!network.call || this.syncing) return;
+    this.syncing = true;
+    resetButton.disabled = true;
+    try {
+      const field = await network.call('resetPlayer');
+      if (!field?.players) return;
+      this.ready = false;
+      this.dashUntil = 0;
+      this.pending.clear();
+      this.trail.length = 0;
+      this.mouseSteering = false;
+      applySnapshot(field);
+    } catch {
+      roomStatus.textContent = '다시 시작하지 못했습니다. 잠시 후 재시도해 주세요.';
+    } finally {
+      this.syncing = false;
+      resetButton.disabled = false;
+    }
   }
 
   drawField() {
@@ -117,7 +113,8 @@ class Snowfield extends Phaser.Scene {
 
   drawFood() {
     const g = this.foodLayer.clear();
-    for (const { x, y, kind } of this.pellets) {
+    for (const [id, { x, y, kind }] of this.pellets.entries()) {
+      if (isEaten(this.bits, id) || this.pending.has(id)) continue;
       const { color, size } = foods[kind];
       g.fillStyle(0x729cc5, .24).fillEllipse(x, y + 6, size * 2.35, 5);
       if (kind === 0) {
@@ -140,10 +137,9 @@ class Snowfield extends Phaser.Scene {
     }
   }
 
-  drawPlayer() {
-    const { x, y, mass, heading } = this.player;
+  drawSnowball(g, { x, y, mass, heading }, remote = false) {
     const r = radiusFor(mass);
-    const g = this.playerLayer.clear();
+    if (remote) g.lineStyle(2, 0x2c8184).strokeCircle(x, y, r + 3);
     g.fillStyle(0x4b769c, .32).fillEllipse(x, y + r * .84, r * 2.03, r * .47);
     g.fillStyle(0xa9d6f5).fillCircle(x, y, r);
     g.fillStyle(0xf4f8ff).fillCircle(x - r * .06, y - r * .12, r * .91);
@@ -161,6 +157,86 @@ class Snowfield extends Phaser.Scene {
       .fillRoundedRect(x + r * .36, y + r * .69, r * .18, r * .45, r * .06);
     if (mass >= 1000) g.fillStyle(0xffd166)
       .fillTriangle(x - r * .45, y - r * .79, x, y - r * 1.42, x + r * .45, y - r * .79);
+  }
+
+  readField(field, own, time, dt) {
+    if (field.seed !== this.seed) {
+      this.seed = field.seed;
+      this.pellets = makePellets(field.seed);
+      this.pending.clear();
+      this.bits = [];
+      this.ready = false;
+    }
+    if (field.bits.some((word, index) => this.bits[index] !== word)) {
+      this.bits = field.bits;
+      this.drawFood();
+    }
+    if (!this.ready) {
+      Object.assign(this.player, own);
+      this.ready = true;
+      this.dashReadyAt = time + Math.max(0, own.dashReady - Date.now());
+    }
+    this.player.mass = own.mass;
+    this.otherLayer.clear();
+    const accounts = new Set();
+    for (const target of field.players) {
+      if (target === own) continue;
+      accounts.add(target.account);
+      let remote = this.remote.get(target.account);
+      if (!remote) {
+        const label = this.add.text(target.x, target.y, '', {
+          fontFamily: 'system-ui, sans-serif', fontSize: '13px', color: '#15274d',
+          fontStyle: 'bold', stroke: '#f4f8ff', strokeThickness: 3,
+        }).setOrigin(.5, 0);
+        remote = { ...target, label };
+        this.remote.set(target.account, remote);
+      }
+      const blend = 1 - Math.exp(-11 * dt);
+      remote.x = Phaser.Math.Linear(remote.x, target.x, blend);
+      remote.y = Phaser.Math.Linear(remote.y, target.y, blend);
+      remote.mass = target.mass;
+      remote.heading = target.heading;
+      this.drawSnowball(this.otherLayer, remote, true);
+      remote.label.setPosition(remote.x, remote.y + radiusFor(remote.mass) + 4)
+        .setText('질량 ' + Math.floor(remote.mass));
+    }
+    for (const [account, remote] of this.remote) {
+      if (accounts.has(account)) continue;
+      remote.label.destroy();
+      this.remote.delete(account);
+    }
+    const label = '같은 방 ' + field.players.length + '명';
+    if (roomStatus.textContent !== label) roomStatus.textContent = label;
+  }
+
+  async sync(time) {
+    if (this.syncing || time < this.nextSync) return;
+    this.nextSync = time + 150;
+    this.syncing = true;
+    const call = network.call;
+    const { x, y } = this.player;
+    const pellets = [...this.pending].slice(0, 32);
+    const dash = this.sendDash === true;
+    this.sendDash = false;
+    try {
+      const result = await call('syncMove', [{ x, y, dash, pellets }]);
+      if (call !== network.call || !result?.player) return;
+      const correctionX = result.player.x - x;
+      const correctionY = result.player.y - y;
+      if (Math.hypot(correctionX, correctionY) > 1) {
+        Object.assign(this.player, boundPosition(
+          this.player.x + correctionX, this.player.y + correctionY, result.player.mass));
+      }
+      if (dash && !result.dashStarted) this.dashUntil = 0;
+      this.dashReadyAt = this.time.now + Math.max(0, result.player.dashReady - Date.now());
+      applySnapshot(result.field);
+    } catch {
+      if (dash) this.dashUntil = 0;
+    } finally {
+      for (const id of pellets) this.pending.delete(id);
+      if (pellets.length) this.drawFood();
+      this.syncing = false;
+    }
   }
 
   moveInput() {
@@ -182,41 +258,52 @@ class Snowfield extends Phaser.Scene {
       Phaser.Input.Keyboard.JustDown(this.keys.SPACE);
       return;
     }
+    const field = network.field;
+    const own = field?.players.find((entry) => entry.account.toLowerCase() === network.account.toLowerCase());
+    resetButton.disabled = !own || this.syncing;
+    if (!own) {
+      if (this.ready) {
+        this.pending.clear();
+        this.dashUntil = 0;
+        this.sendDash = false;
+        this.otherLayer.clear();
+        for (const remote of this.remote.values()) remote.label.destroy();
+        this.remote.clear();
+        this.ready = false;
+      }
+      dashButton.disabled = true;
+      return;
+    }
+    const dt = Math.min(delta, 50) / 1000;
+    this.readField(field, own, time, dt);
     const p = this.player;
     const move = this.moveInput();
     if (move.strength) p.heading = move.angle;
     const dashRequested = Phaser.Input.Keyboard.JustDown(this.keys.SPACE) || this.dashRequested;
     this.dashRequested = false;
-    if (dashRequested && p.mass >= 20 && time >= this.dashReadyAt) {
-      p.mass *= .95;
+    if (dashRequested && p.mass >= dashMinMass && time >= this.dashReadyAt) {
+      this.sendDash = true;
       this.dashAngle = p.heading;
-      this.dashUntil = time + 600;
-      this.dashReadyAt = time + 2000;
+      this.dashUntil = time + dashDuration;
+      this.dashReadyAt = time + dashCooldown;
     }
     const dashing = time < this.dashUntil;
     const angle = dashing ? this.dashAngle : p.heading;
-    const dt = Math.min(delta, 50) / 1000;
-    const speed = Math.max(40, 220 * p.mass ** -.35) * (dashing ? 2.5 : move.strength);
-    p.x += Math.cos(angle) * speed * dt;
-    p.y += Math.sin(angle) * speed * dt;
+    const speed = speedFor(p.mass) * (dashing ? dashMultiplier : move.strength);
+    Object.assign(p, boundPosition(p.x + Math.cos(angle) * speed * dt, p.y + Math.sin(angle) * speed * dt, p.mass));
 
     let collected = false;
     for (let i = 0; i < this.pellets.length; i++) {
+      if (isEaten(this.bits, i) || this.pending.has(i)) continue;
       const pellet = this.pellets[i];
       const food = foods[pellet.kind];
       if (Math.hypot(p.x - pellet.x, p.y - pellet.y) <= radiusFor(p.mass) + food.size * .5) {
-        p.mass += food.mass;
-        this.pellets[i] = this.spawnFood(radiusFor(p.mass) + 40);
+        this.pending.add(i);
         collected = true;
       }
     }
     if (collected) this.drawFood();
-    const distance = Math.hypot(p.x - center, p.y - center);
-    const limit = fieldRadius - radiusFor(p.mass);
-    if (distance > limit) {
-      p.x = center + (p.x - center) * limit / distance;
-      p.y = center + (p.y - center) * limit / distance;
-    }
+    if (this.sendDash || this.pending.size || Math.hypot(p.x - own.x, p.y - own.y) > .15) void this.sync(time);
 
     if (dashing && !reducedMotion.matches && time >= this.nextTrail) {
       this.trail.push({ x: p.x, y: p.y, radius: radiusFor(p.mass), time });
@@ -231,7 +318,7 @@ class Snowfield extends Phaser.Scene {
     const targetZoom = Phaser.Math.Clamp((startMass / p.mass) ** .14, .45, 1);
     this.camera.setZoom(Phaser.Math.Linear(this.camera.zoom, targetZoom, 1 - Math.exp(-8 * dt)));
     this.camera.centerOn(p.x, p.y);
-    this.drawPlayer();
+    this.drawSnowball(this.playerLayer.clear(), p);
     this.updateHud(time);
   }
 
@@ -246,7 +333,7 @@ class Snowfield extends Phaser.Scene {
     if (growthMeter.max !== fillMax) growthMeter.max = fillMax;
     if (growthMeter.value !== fillValue) growthMeter.value = fillValue;
     const cooling = time < this.dashReadyAt;
-    dashButton.disabled = cooling || this.player.mass < 20;
+    dashButton.disabled = cooling || this.player.mass < dashMinMass;
     const status = time < this.dashUntil ? '대시 중'
       : cooling ? '충전 중' : dashButton.disabled ? '질량 20부터' : '대시 준비';
     if (dashStatus.textContent !== status) dashStatus.textContent = status;

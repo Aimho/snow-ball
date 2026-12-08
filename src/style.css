@@ -15,6 +15,8 @@ main { width: min(100%, 1440px); margin: auto; padding: 18px clamp(12px, 3vw, 42
 .masthead, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 h1 { margin: 0; font-size: clamp(28px, 5vw, 51px); font-weight: 900; letter-spacing: -.045em; }
 h1 span { color: #ff7280; }
+.room-tools { display: flex; align-items: center; gap: 10px; }
+#room-status { color: var(--ice); font-size: 12px; text-align: right; }
 button {
   min-height: 44px;
   border: 0;
