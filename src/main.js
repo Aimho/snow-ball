@@ -3,8 +3,10 @@ import { applySnapshot, network } from './network.js';
 import { renderLeaderboard } from './leaderboard.js';
 import {
   boundPosition, center, dashCooldown, dashDuration, dashMinMass, dashMultiplier,
-  fieldRadius, foods, isEaten, makePellets, radiusFor, speedFor, startMass,
+  fieldRadius, foods, isEaten, makePellets, pickupRadiusFor, radiusFor, speedFor, startMass,
 } from './rules.js';
+import { santa, santaAt } from './santa.js';
+import { hearth, hearthsFor } from './hearth.js';
 import './style.css';
 
 const stages = [
@@ -27,6 +29,7 @@ const deathPeak = document.querySelector('#death-peak');
 const deathRank = document.querySelector('#death-rank');
 const deathTime = document.querySelector('#death-time');
 const combatStatus = document.querySelector('#combat-status');
+const santaBanner = document.querySelector('#santa-banner');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const portraitTouch = matchMedia('(pointer: coarse) and (orientation: portrait)');
 const landscapeButton = document.querySelector('#landscape');
@@ -46,10 +49,16 @@ if (document.fullscreenEnabled && typeof screen.orientation?.lock === 'function'
 class Snowfield extends Phaser.Scene {
   create() {
     this.drawField();
+    this.hearthLayer = this.add.graphics();
+    this.scrapLayer = this.add.graphics();
     this.foodLayer = this.add.graphics();
+    this.giftLayer = this.add.graphics();
+    this.pullLayer = this.add.graphics();
     this.trailLayer = this.add.graphics();
     this.otherLayer = this.add.graphics();
     this.playerLayer = this.add.graphics();
+    this.steamLayer = this.add.graphics();
+    this.sleighLayer = this.add.graphics();
     this.camera = this.cameras.main;
     this.camera.setBounds(0, 0, center * 2, center * 2);
     this.keys = this.input.keyboard.addKeys('UP,DOWN,LEFT,RIGHT,W,A,S,D,SPACE');
@@ -71,10 +80,16 @@ class Snowfield extends Phaser.Scene {
     this.dashRequested = this.mouseSteering = false;
     this.trail = [];
     this.pending = new Set();
+    this.pulls = [];
     this.remote = new Map();
     this.pellets = [];
     this.bits = [];
+    this.generations = [];
     this.nextSync = 0;
+    this.gifts = new Map();
+    this.bursts = [];
+    this.steams = [];
+    this.clock = { elapsed: 0, at: 0, version: -1, seed: null };
     this.camera.centerOn(center, center);
     this.drawSnowball(this.playerLayer, this.player);
   }
@@ -121,8 +136,8 @@ class Snowfield extends Phaser.Scene {
 
   drawFood() {
     const g = this.foodLayer.clear();
-    for (const [id, { x, y, kind }] of this.pellets.entries()) {
-      if (isEaten(this.bits, id) || this.pending.has(id)) continue;
+    for (const [id, { x, y, kind, token }] of this.pellets.entries()) {
+      if (isEaten(this.bits, id) || this.pending.has(token)) continue;
       const { color, size } = foods[kind];
       g.fillStyle(0x729cc5, .24).fillEllipse(x, y + 6, size * 2.35, 5);
       if (kind === 0) {
@@ -142,6 +157,225 @@ class Snowfield extends Phaser.Scene {
         g.fillStyle(0x733a21).fillCircle(x - 3, y - 2, 1.3)
           .fillCircle(x + 3, y - 3, 1.3).fillCircle(x + 1, y + 3, 1.3);
       }
+    }
+  }
+
+  // Room time estimated between snapshots so the sleigh moves smoothly.
+  roomTime(field, time) {
+    const clock = this.clock;
+    if (clock.seed !== field.seed || clock.version !== field.version) {
+      Object.assign(clock, { elapsed: field.elapsed, at: time, version: field.version, seed: field.seed });
+    }
+    return clock.elapsed + Math.min(1000, time - clock.at);
+  }
+
+  drawGift(g, x, y, size, alpha = 1) {
+    g.fillStyle(0x729cc5, .24 * alpha).fillEllipse(x, y + size, size * 2.2, size * .5);
+    g.fillStyle(0xd4373f, alpha).fillRoundedRect(x - size, y - size, size * 2, size * 2, 3);
+    g.fillStyle(0xf6d36b, alpha).fillRect(x - size * .18, y - size, size * .36, size * 2)
+      .fillRect(x - size, y - size * .18, size * 2, size * .36);
+    g.fillStyle(0xf6d36b, alpha).fillCircle(x - size * .4, y - size * 1.2, size * .38)
+      .fillCircle(x + size * .4, y - size * 1.2, size * .38);
+    g.fillStyle(0xb3202a, alpha).fillCircle(x, y - size * 1.1, size * .24);
+  }
+
+  drawGifts(field, time, elapsed) {
+    const g = this.giftLayer.clear();
+    const gifts = field.gifts ?? [];
+    const current = new Map(gifts.map((gift) => [gift.id, gift]));
+    for (const [id, gift] of this.gifts) {
+      if (current.has(id)) continue;
+      // Gone before its lifetime ran out means somebody ate it.
+      if (!reducedMotion.matches && elapsed - gift.at < santa.giftLifeMs - 500) {
+        this.bursts.push({ x: gift.x, y: gift.y, started: time });
+      }
+    }
+    this.gifts = current;
+    const calm = reducedMotion.matches;
+    for (const gift of gifts) {
+      const age = elapsed - gift.at;
+      const left = santa.giftLifeMs - age;
+      if (left < 6000 && Math.floor(time / 250) % 2) continue;
+      const fall = calm ? 0 : Math.max(0, 1 - age / 500);
+      const bob = calm ? 0 : Math.sin(time / 280 + gift.id) * 2;
+      this.drawGift(g, gift.x, gift.y + bob - fall * 90, santa.giftSize, 1 - fall * .5);
+    }
+    this.bursts = this.bursts.filter(({ started }) => time - started < 420);
+    for (const { x, y, started } of this.bursts) {
+      const t = (time - started) / 420;
+      for (let i = 0; i < 10; i++) {
+        const angle = i * Math.PI / 5 + t;
+        g.fillStyle(i % 2 ? 0xd4373f : 0xf6d36b, 1 - t)
+          .fillRect(x + Math.cos(angle) * (10 + t * 34) - 2, y + Math.sin(angle) * (10 + t * 34) - 2, 4, 4);
+      }
+    }
+  }
+
+  // 🔥 Hearths: layout derives from field.seed, same as the server's.
+  drawHearths(field, time, mass) {
+    const g = this.hearthLayer.clear();
+    const calm = reducedMotion.matches;
+    const radius = hearth.radius;
+    const danger = mass >= hearth.minMass;
+    for (const h of hearthsFor(field.seed)) {
+      const flick = calm ? 0 : Math.sin(time / 130 + h.id * 1.7) * .5 + Math.sin(time / 53 + h.id) * .5;
+      g.fillStyle(0xff6a2a, .1).fillCircle(h.x, h.y, radius * 2.1 + flick * 4);
+      g.fillStyle(0xff8a3d, .16).fillCircle(h.x, h.y, radius * 1.5 + flick * 3);
+      g.fillStyle(0x729cc5, .24).fillEllipse(h.x, h.y + radius * .9, radius * 2.3, radius * .45);
+      g.fillStyle(0x6a3326).fillCircle(h.x, h.y, radius);
+      g.lineStyle(4, 0x3b1c17).strokeCircle(h.x, h.y, radius - 2);
+      g.lineStyle(2, 0x9c5642, .85);
+      for (let i = 0; i < 16; i++) {
+        const a = i * Math.PI / 8;
+        g.lineBetween(h.x + Math.cos(a) * radius * .78, h.y + Math.sin(a) * radius * .78,
+          h.x + Math.cos(a) * (radius - 4), h.y + Math.sin(a) * (radius - 4));
+      }
+      g.fillStyle(0x24100e).fillCircle(h.x, h.y, radius * .7);
+      g.fillStyle(0xd9441e).fillEllipse(h.x, h.y + 6, radius * 1.0, radius * (.85 + flick * .08));
+      g.fillStyle(0xff9a3c).fillEllipse(h.x, h.y + 8, radius * .66, radius * (.64 + flick * .08));
+      g.fillStyle(0xffe08a).fillEllipse(h.x, h.y + 11, radius * .32, radius * (.36 + flick * .06));
+      if (danger) {
+        const pulse = calm ? .8 : .55 + Math.sin(time / 200 + h.id) * .25;
+        g.lineStyle(3, 0xff3b30, pulse).strokeCircle(h.x, h.y, radius + 8);
+      }
+    }
+  }
+
+  drawScraps(field, time) {
+    const g = this.scrapLayer.clear();
+    const elapsed = this.roomTime(field, time);
+    for (const scrap of field.scraps ?? []) {
+      const age = elapsed - scrap.at;
+      const left = hearth.scrapLifeMs - age;
+      if (left < 5000 && Math.floor(time / 250) % 2) continue;
+      const arming = age < hearth.scrapDelayMs;
+      const alpha = arming ? .5 : 1;
+      const size = hearth.scrapSize;
+      g.fillStyle(0x729cc5, .24).fillEllipse(scrap.x, scrap.y + size, size * 2.3, size * .6);
+      g.fillStyle(0xff6a2a, alpha).fillCircle(scrap.x, scrap.y, size);
+      g.fillStyle(0xffd27a, alpha).fillCircle(scrap.x - 1, scrap.y - 1, size * .55);
+    }
+  }
+
+  // "치익" steam puffs and ember sparks where somebody melted.
+  playMelts(time) {
+    for (const melt of network.melts.splice(0)) {
+      this.steams.push({ x: melt.x, y: melt.y, started: time });
+      if (melt.mine && !reducedMotion.matches) {
+        this.camera.shake(220, .004);
+        this.camera.flash(160, 255, 130, 60);
+      }
+    }
+    const g = this.steamLayer.clear();
+    const life = reducedMotion.matches ? 350 : 800;
+    this.steams = this.steams.filter(({ started }) => time - started < life);
+    for (const { x, y, started } of this.steams) {
+      const t = (time - started) / life;
+      const rise = reducedMotion.matches ? 0 : t * 70;
+      for (let i = 0; i < 7; i++) {
+        const angle = i * 0.9 + 0.4;
+        g.fillStyle(0xf4f8ff, .6 * (1 - t))
+          .fillCircle(x + Math.cos(angle) * (18 + t * 40), y - rise + Math.sin(angle) * 14 - i * 4, 10 + t * 14);
+      }
+      for (let i = 0; i < 8; i++) {
+        const angle = i * Math.PI / 4 + t * 2;
+        g.fillStyle(i % 2 ? 0xff6a2a : 0xffb347, 1 - t)
+          .fillRect(x + Math.cos(angle) * (hearth.radius + t * 50) - 2, y + Math.sin(angle) * (hearth.radius + t * 50) - 2, 4, 4);
+      }
+    }
+  }
+
+  drawSleigh(state, time, elapsed) {
+    const g = this.sleighLayer.clear();
+    const pos = santaAt(state, elapsed);
+    if (!pos || pos.progress >= 1) return;
+    const cos = Math.cos(pos.angle);
+    const sin = Math.sin(pos.angle);
+    const flip = cos < 0 ? -1 : 1;
+    const scale = 1.5;
+    const at = (lx, ly) => ({
+      x: pos.x + (lx * cos - ly * flip * sin) * scale,
+      y: pos.y + (lx * sin + ly * flip * cos) * scale,
+    });
+    const poly = (color, points) => g.fillStyle(color).fillPoints(points.map(([lx, ly]) => at(lx, ly)), true);
+    const dot = (color, lx, ly, r, alpha = 1) => {
+      const p = at(lx, ly);
+      g.fillStyle(color, alpha).fillCircle(p.x, p.y, r * scale);
+    };
+    const line = (color, width, ax, ay, bx, by) => {
+      const a = at(ax, ay);
+      const b = at(bx, by);
+      g.lineStyle(width * scale, color).lineBetween(a.x, a.y, b.x, b.y);
+    };
+    const calm = reducedMotion.matches;
+    for (let i = 0; i < 6; i++) dot(0xfff2a8, -70 - i * 20, calm ? 0 : Math.sin(time / 120 + i) * 6, 4 - i * .5, .75 - i * .11);
+    line(0xf6d36b, 3, -62, 17, 10, 17);
+    line(0xf6d36b, 3, 10, 17, 18, 9);
+    line(0xc8962f, 2, -45, 10, -45, 17);
+    line(0xc8962f, 2, -8, 8, -8, 17);
+    poly(0xb3202a, [[-58, -20], [-4, -20], [6, -6], [-4, 11], [-50, 11]]);
+    dot(0x2a9d5c, -52, -28, 10);
+    dot(0xf5c9a6, -26, -34, 6);
+    poly(0xd4373f, [[-33, -38], [-20, -38], [-24, -53]]);
+    dot(0xffffff, -24, -53, 3.2);
+    dot(0xffffff, -26, -29, 4.5);
+    line(0xf6d36b, 1.5, 10, 0, 130, 0);
+    for (let i = 0; i < 3; i++) {
+      const lx = 38 + i * 40;
+      const step = calm ? 0 : Math.sin(time / 90 + i * 1.7) * 4;
+      line(0x6b4423, 3, lx - 7, 6, lx - 7 + step, 17);
+      line(0x6b4423, 3, lx + 7, 6, lx + 7 - step, 17);
+      dot(0x8b5a2b, lx, 0, 10);
+      dot(0x8b5a2b, lx + 12, -9, 6);
+      line(0xe8d9b5, 1.5, lx + 10, -14, lx + 6, -24);
+      line(0xe8d9b5, 1.5, lx + 14, -14, lx + 18, -24);
+      if (i === 2) dot(0xe63946, lx + 18, -8, 2.6);
+    }
+  }
+
+  updateSanta(field, time) {
+    const elapsed = this.roomTime(field, time);
+    const state = field.santa;
+    this.drawGifts(field, time, elapsed);
+    this.drawSleigh(state, time, elapsed);
+    let text = '';
+    if (state?.phase === 'warn') {
+      text = '🎅 산타 썰매가 곧 날아와요! ' + Math.max(1, Math.ceil((state.startAt - elapsed) / 1000)) + '초';
+    } else if (state?.phase === 'fly') {
+      text = '🎁 산타가 선물을 뿌려요! 선물상자 +' + santa.giftMass;
+    }
+    if (text) {
+      if (santaBanner.textContent !== text) santaBanner.textContent = text;
+      if (santaBanner.dataset.phase !== state.phase) santaBanner.dataset.phase = state.phase;
+    }
+    if (santaBanner.hidden === Boolean(text)) santaBanner.hidden = !text;
+  }
+
+  clearSanta() {
+    this.giftLayer.clear();
+    this.sleighLayer.clear();
+    this.hearthLayer.clear();
+    this.scrapLayer.clear();
+    this.steamLayer.clear();
+    this.steams.length = 0;
+    this.gifts.clear();
+    this.bursts.length = 0;
+    santaBanner.hidden = true;
+  }
+
+  drawPulls(time) {
+    const g = this.pullLayer.clear();
+    this.pulls = this.pulls.filter(({ started }) => time - started < 180);
+    for (const { x, y, kind, started } of this.pulls) {
+      const amount = ((time - started) / 180) ** 2;
+      const target = this.player;
+      const { color, size } = foods[kind];
+      const dotX = Phaser.Math.Linear(x, target.x, amount);
+      const dotY = Phaser.Math.Linear(y, target.y, amount);
+      g.lineStyle(2, color, .28 * (1 - amount))
+        .lineBetween(Phaser.Math.Linear(x, target.x, amount * .72),
+          Phaser.Math.Linear(y, target.y, amount * .72), dotX, dotY);
+      g.fillStyle(color, 1 - amount * .55).fillCircle(dotX, dotY, size * (1 - amount * .70));
     }
   }
 
@@ -172,14 +406,20 @@ class Snowfield extends Phaser.Scene {
   }
 
   readField(field, own, time, dt) {
-    if (field.seed !== this.seed) {
+    const changedSeed = field.seed !== this.seed;
+    if (changedSeed) {
       this.seed = field.seed;
-      this.pellets = makePellets(field.seed);
       this.pending.clear();
       this.bits = [];
       this.ready = false;
     }
-    if (field.bits.some((word, index) => this.bits[index] !== word)) {
+    const generations = field.generations ?? [];
+    const relocated = changedSeed || generations.some((word, index) => this.generations[index] !== word);
+    if (relocated) {
+      this.generations = generations;
+      this.pellets = makePellets(field.seed, generations);
+    }
+    if (relocated || field.bits.some((word, index) => this.bits[index] !== word)) {
       this.bits = field.bits;
       this.drawFood();
     }
@@ -188,6 +428,8 @@ class Snowfield extends Phaser.Scene {
       this.ready = true;
       this.dashReadyAt = time + Math.max(0, own.dashReady - Date.now());
       this.pending.clear();
+      this.pulls.length = 0;
+      this.pullLayer.clear();
       this.trail.length = 0;
       this.dashUntil = 0;
       this.dashRequested = this.sendDash = this.mouseSteering = false;
@@ -232,6 +474,10 @@ class Snowfield extends Phaser.Scene {
     const label = '같은 방 ' + field.players.length + '명 · 봇 ' + bots.length;
     if (roomStatus.textContent !== label) roomStatus.textContent = label;
     renderLeaderboard(field.leaders, own.number);
+    this.drawHearths(field, time, own.mass);
+    this.drawScraps(field, time);
+    this.playMelts(time);
+    this.updateSanta(field, time);
   }
 
   showDeath(death) {
@@ -303,6 +549,7 @@ class Snowfield extends Phaser.Scene {
     respawnButton.disabled = !own || this.syncing;
     if (!own) {
       renderLeaderboard(null);
+      this.clearSanta();
       if (this.ready) {
         this.pending.clear();
         this.dashUntil = 0;
@@ -321,12 +568,16 @@ class Snowfield extends Phaser.Scene {
     const gain = network.combat;
     combatStatus.hidden = !gain || gain.until <= performance.now() || Boolean(own.death);
     if (!combatStatus.hidden) {
-      const label = '포식 +' + Math.floor(gain.gained);
+      const label = (gain.label ?? '포식 +') + Math.floor(gain.gained);
       if (combatStatus.textContent !== label) combatStatus.textContent = label;
+      const kind = gain.kind ?? '';
+      if (combatStatus.dataset.kind !== kind) combatStatus.dataset.kind = kind;
     }
     if (own.death) {
       this.playerLayer.clear();
       this.trailLayer.clear();
+      this.pulls.length = 0;
+      this.pullLayer.clear();
       this.dashRequested = this.sendDash = this.mouseSteering = false;
       this.dashUntil = 0;
       dashButton.disabled = true;
@@ -355,15 +606,17 @@ class Snowfield extends Phaser.Scene {
 
     let collected = false;
     for (let i = 0; i < this.pellets.length; i++) {
-      if (isEaten(this.bits, i) || this.pending.has(i)) continue;
       const pellet = this.pellets[i];
+      if (isEaten(this.bits, i) || this.pending.has(pellet.token)) continue;
       const food = foods[pellet.kind];
-      if (Math.hypot(p.x - pellet.x, p.y - pellet.y) <= radiusFor(p.mass) + food.size * .5) {
-        this.pending.add(i);
+      if (Math.hypot(p.x - pellet.x, p.y - pellet.y) <= pickupRadiusFor(p.mass, food.size)) {
+        this.pending.add(pellet.token);
+        if (!reducedMotion.matches) this.pulls.push({ ...pellet, started: time });
         collected = true;
       }
     }
     if (collected) this.drawFood();
+    this.drawPulls(time);
     if (this.sendDash || this.pending.size || Math.hypot(p.x - own.x, p.y - own.y) > .15) void this.sync(time);
 
     if (dashing && !reducedMotion.matches && time >= this.nextTrail) {

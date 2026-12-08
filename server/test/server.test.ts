@@ -1,6 +1,8 @@
-import { foods, isEaten, makePellets } from '../../src/rules.js';
+import { hearth, hearthsFor } from '../../src/hearth.js';
+import { santa } from '../../src/santa.js';
+import { center, fieldRadius, foods, isEaten, makePellet, makePellets, pickupRadiusFor, radiusFor } from '../../src/rules.js';
 
-const room = 'snowfield-v3-0';
+const room = 'snowfield-v4-0';
 const alice = 'snow-alice';
 const bob = 'snow-bob';
 
@@ -60,8 +62,13 @@ describe('Shared snowfield', () => {
   test('rejects distant food and clamps a claimed teleport', async (server) => {
     await server.simulateJoin(room, alice);
     player(server, alice);
-    const result = await server.syncMove({ life: 0, x: 4000, y: 2200, dash: true, pellets: [4, -1, 999] });
-    expect(result.player.x < 2224).toBe(true);
+    const { field } = await $room.getRoomState();
+    const pellet = makePellet(field.seed, 4, 0);
+    const x = pellet.x < center ? center + 1000 : center - 1000;
+    Object.assign(field.players[0], { x, y: center });
+    await $room.updateRoomState({ field });
+    const result = await server.syncMove({ life: 0, x: pellet.x, y: pellet.y, dash: true, pellets: [4, -1, 999] });
+    expect(Math.hypot(result.player.x - x, result.player.y - center) <= 23).toBe(true);
     expect(result.player.mass).toBe(10);
     expect(result.dashStarted).toBe(false);
     expect(result.field.bits[0]).toBe(0);
@@ -79,27 +86,58 @@ describe('Shared snowfield', () => {
     expect(restored.field.bots.length).toBe(18);
   });
 
-  test('awards the same pellet only once across two players', async (server) => {
+  test('attracts nearby food beyond physical contact and awards it only once', async (server) => {
     await server.simulateJoin(room, alice);
     await server.simulateJoin(room, bob);
-    // Move both players near the first pellet using the server's clock and speed limit.
-    for (let index = 0; index < 8; index++) {
-      const until = Date.now() + 80;
-      while (Date.now() < until) { /* isolated test runner has no timers */ }
-      player(server, alice);
-      await server.syncMove({ life: 0, x: 2244, y: 2200, dash: false, pellets: [] });
-      player(server, bob);
-      await server.syncMove({ life: 0, x: 2244, y: 2200, dash: false, pellets: [] });
-    }
     player(server, alice);
-    const first = await server.syncMove({ life: 0, x: 2244, y: 2200, dash: false, pellets: [0, 0] });
+    const { field } = await $room.getRoomState();
+    const food = makePellet(field.seed, 0, 0);
+    const x = food.x + (food.x < center ? 35 : -35);
+    expect(35 > radiusFor(10) + foods[food.kind].size / 2).toBe(true);
+    expect(35 < pickupRadiusFor(10, foods[food.kind].size)).toBe(true);
+    for (const p of field.players) Object.assign(p, { x, y: food.y });
+    await $room.updateRoomState({ field });
+    const first = await server.syncMove({ life: 0, x, y: food.y, dash: false, pellets: [0, 0] });
     player(server, bob);
-    const second = await server.syncMove({ life: 0, x: 2244, y: 2200, dash: false, pellets: [0] });
-    expect(first.player.mass).toBe(11);
+    const gained = 10 + foods[food.kind].mass;
+    const second = await server.syncMove({ life: 0, x, y: food.y, dash: false, pellets: [0] });
+    expect(first.player.mass).toBe(gained);
     expect(second.player.mass).toBe(10);
     expect(second.field.bits[0]).toBe(1);
-    expect(second.field.players.find((p: any) => p.account === alice).mass).toBe(11);
+    expect(second.field.players.find((p: any) => p.account === alice).mass).toBe(gained);
     expect(await server.respawnPlayer(0)).toBe(undefined);
+  });
+
+  test('spawns across the field and refills a spent slot at a new seeded position', async (server) => {
+    await server.simulateJoin(room, alice);
+    await server.simulateJoin(room, bob);
+    player(server, alice);
+    const { field } = await $room.getRoomState();
+    const cells = [...field.players, ...field.bots];
+    expect(cells.length).toBe(20);
+    for (const [index, cell] of cells.entries()) {
+      expect(Math.hypot(cell.x - center, cell.y - center) < fieldRadius - radiusFor(10)).toBe(true);
+      expect(cells.slice(index + 1).every((other) => Math.hypot(other.x - cell.x, other.y - cell.y) >= 80)).toBe(true);
+    }
+    const next = makePellet(field.seed, 0, 1);
+    const x = next.x < center ? center + 1000 : center - 1000;
+    for (const cell of cells) Object.assign(cell, { x, y: center, goal: null, nextDecision: 99999 });
+    field.elapsed = 3800;
+    field.bits[0] = 1;
+    await $room.updateRoomState({ field });
+    await server.simulateTick(room, 200);
+    player(server, alice);
+    const refill = (await $room.getRoomState()).field;
+    const pellets = makePellets(refill.seed, refill.generations);
+    expect(pellets[0]).toEqual(next);
+    expect(pellets[1]).toEqual(makePellet(field.seed, 1, 0));
+    expect(isEaten(refill.bits, 0)).toBe(false);
+    Object.assign(refill.players[0], { x: next.x, y: next.y });
+    await $room.updateRoomState({ field: refill });
+    const stale = await server.syncMove({ life: 0, x: next.x, y: next.y, dash: false, pellets: [0] });
+    expect(stale.player.mass).toBe(10);
+    const fresh = await server.syncMove({ life: 0, x: next.x, y: next.y, dash: false, pellets: [next.token] });
+    expect(fresh.player.mass).toBe(10 + foods[next.kind].mass);
   });
 });
 
@@ -229,4 +267,56 @@ test('publishes a consistent Top 10 across humans and bots, excluding defeated c
   const leaders = (await $room.getRoomState()).field.leaders;
   expect(leaders.some((row: any) => row.kind === 'player' && row.number === 1)).toBe(false);
   expect(leaders.some((row: any) => row.kind === 'bot' && row.number === 2)).toBe(false);
+});
+
+test('santa event warns, flies, drops gifts that players can claim, and reschedules', async (server) => {
+  await server.simulateJoin(room, alice);
+  player(server, alice);
+  const { field } = await $room.getRoomState();
+  field.elapsed = santa.firstMs - 100;
+  for (const bot of field.bots) Object.assign(bot, { x: 3900, y: 3900, nextDecision: 999999 });
+  await $room.updateRoomState({ field });
+  await server.simulateTick(room, 200);
+  let state = (await $room.getRoomState()).field;
+  expect(state.santa.phase).toBe('warn');
+  for (let i = 0; i < santa.warnMs / 200; i++) await server.simulateTick(room, 200);
+  state = (await $room.getRoomState()).field;
+  expect(state.santa.phase).toBe('fly');
+  for (let i = 0; i < santa.flightMs / 200 + 2; i++) await server.simulateTick(room, 200);
+  state = (await $room.getRoomState()).field;
+  expect(state.santa.phase).toBe('idle');
+  expect(state.santa.dropped).toBe(state.santa.total);
+  expect(state.santa.total >= santa.giftMin && state.santa.total <= santa.giftMax).toBe(true);
+  expect(state.santa.nextAt > state.elapsed).toBe(true);
+
+  const gift = state.gifts[0] ?? { id: 99, x: 2200, y: 2200, at: state.elapsed };
+  state.gifts = [gift];
+  Object.assign(state.players[0], { x: gift.x, y: gift.y, mass: 10 });
+  await $room.updateRoomState({ field: state });
+  player(server, alice);
+  const claimed = await server.syncMove({ life: 0, x: gift.x, y: gift.y, dash: false, pellets: [] });
+  expect(claimed.player.mass).toBe(10 + santa.giftMass);
+  expect(claimed.field.gifts.length).toBe(0);
+});
+
+test('hearths melt only snowballs of mass 150+ and scatter 4-6 scraps (untested here: needs isolated-vm)', async (server) => {
+  await server.simulateJoin(room, alice);
+  let state = (await $room.getRoomState()).field;
+  const layout = hearthsFor(state.seed);
+  expect(layout.length).toBe(hearth.count);
+  const spot = layout[0];
+  Object.assign(state.players[0], { x: spot.x, y: spot.y, mass: 100, shieldUntil: 0 });
+  await $room.updateRoomState({ field: state });
+  await server.simulateTick(room, 100);
+  state = (await $room.getRoomState()).field;
+  expect(state.players[0].mass >= 100).toBe(true);
+  expect(state.scraps.length).toBe(0);
+
+  Object.assign(state.players[0], { x: spot.x, y: spot.y, mass: 400, shieldUntil: 0 });
+  state.bots = [];
+  await $room.updateRoomState({ field: state });
+  await server.simulateTick(room, 100);
+  state = (await $room.getRoomState()).field;
+  expect(state.players[0].mass).toBeLessThan(250);
+  expect(state.scraps.length >= hearth.scrapMin && state.scraps.length <= hearth.scrapMax).toBe(true);
 });

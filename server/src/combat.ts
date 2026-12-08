@@ -1,4 +1,5 @@
 import { boundPosition, center, fieldRadius, radiusFor, startMass } from '../../src/rules.js';
+import { hearth, hearthsFor } from '../../src/hearth.js';
 
 export type CombatCell = {
   x: number;
@@ -6,6 +7,7 @@ export type CombatCell = {
   mass: number;
   heading: number;
   shieldUntil?: number;
+  meltUntil?: number;
 };
 
 export type Death = {
@@ -29,13 +31,16 @@ export function compareMass(a: { key: string; mass: number }, b: { key: string; 
   return b.mass - a.mass || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 }
 
-export function safePosition(cells: CombatCell[]) {
+export function safePosition(cells: CombatCell[], seed?: number) {
+  const hearths = seed === undefined ? [] : hearthsFor(seed);
   let best = { x: center, y: center };
   let bestClearance = -Infinity;
   for (let i = 0; i < 32; i++) {
     const angle = Math.random() * Math.PI * 2;
     const distance = Math.sqrt(Math.random()) * (fieldRadius - 90);
     const point = { x: center + Math.cos(angle) * distance, y: center + Math.sin(angle) * distance };
+    // Never spawn on or next to a hearth, even when the field is crowded.
+    if (hearths.some((h) => Math.hypot(h.x - point.x, h.y - point.y) < hearth.radius + radiusFor(startMass) + hearth.spawnClearance)) continue;
     let clearance = Infinity;
     for (const cell of cells) {
       clearance = Math.min(clearance, Math.hypot(cell.x - point.x, cell.y - point.y) - radiusFor(cell.mass));
@@ -44,6 +49,13 @@ export function safePosition(cells: CombatCell[]) {
     if (clearance > bestClearance) {
       best = point;
       bestClearance = clearance;
+    }
+  }
+  if (bestClearance === -Infinity) {
+    // Every sample landed near a hearth: step outward from the middle until clear.
+    for (let d = 0; d < fieldRadius - 90; d += 40) {
+      const point = { x: center + d, y: center };
+      if (!hearths.some((h) => Math.hypot(h.x - point.x, h.y - point.y) < hearth.radius + hearth.spawnClearance + 20)) return point;
     }
   }
   return best;
