@@ -66,6 +66,18 @@ describe('Shared snowfield', () => {
     expect(result.field.bits[0]).toBe(0);
   });
 
+  test('a tick restores players and bots if deployment clears room state', async (server) => {
+    await server.simulateJoin(room, alice);
+    await server.simulateJoin(room, bob);
+    player(server, alice);
+    await $room.clearRoomState(['field']);
+    await server.simulateTick(room, 200);
+    player(server, alice);
+    const restored = await server.syncMove({ x: 2200, y: 2200, dash: false, pellets: [] });
+    expect(restored.field.players.map((p: any) => p.account)).toEqual([alice, bob]);
+    expect(restored.field.bots.length).toBe(18);
+  });
+
   test('awards the same pellet only once across two players', async (server) => {
     await server.simulateJoin(room, alice);
     await server.simulateJoin(room, bob);

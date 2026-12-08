@@ -38,10 +38,30 @@ function spawn(account: string, slot: number, now: number): Player {
   };
 }
 
-async function updateField<T>(roomId: string, mutate: (field: Field) => T | undefined) {
+function newField(players: Player[] = []): Field {
+  return {
+    seed: Math.floor(Math.random() * 4294967296),
+    bits: Array(Math.ceil(pelletCount / 32)).fill(0),
+    players,
+    bots: [],
+    nextBot: 0,
+    elapsed: 0,
+    version: 0,
+  };
+}
+
+async function updateField<T>(roomId: string, mutate: (field: Field) => T | undefined, recover = false) {
   return $lock(roomId + ':snowfield', async () => {
     const state = await $room.getRoomState(['field']);
-    const field = state.field as Field | undefined;
+    let field = state.field as Field | undefined;
+    if (!field && recover) {
+      // The Room Server may retain membership after a preview deployment clears custom state.
+      const members = (await $room.getRoomState()).$users;
+      if (Array.isArray(members) && members.length) {
+        const now = Date.now();
+        field = newField(members.slice(0, capacity).map((account: string, slot: number) => spawn(account, slot, now)));
+      }
+    }
     if (!field) return;
     field.bots ??= [];
     field.nextBot ??= 0;
@@ -69,15 +89,7 @@ export class Server {
     if ($sender.account !== '$system' || $sender.roomId !== roomId || !roomId.startsWith(roomPrefix)) return;
     await $lock(roomId + ':snowfield', async () => {
       if ((await $room.getRoomState(['field'])).field) return;
-      await $room.updateRoomState({ field: {
-        seed: Math.floor(Math.random() * 4294967296),
-        bits: Array(Math.ceil(pelletCount / 32)).fill(0),
-        players: [],
-        bots: [],
-        nextBot: 0,
-        elapsed: 0,
-        version: 0,
-      } });
+      await $room.updateRoomState({ field: newField() });
     });
   }
 
@@ -111,7 +123,7 @@ export class Server {
       field.elapsed += dt;
       advanceBots(field.bots, field.players, makePellets(field.seed), field.bits, field.elapsed, dt);
       return true;
-    });
+    }, true);
   }
 
   async syncMove(move: Move) {

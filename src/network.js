@@ -12,7 +12,7 @@ export const network = {
 const status = document.querySelector('#room-status');
 
 export function applySnapshot(field) {
-  if (field?.players && (!network.field || field.version >= network.field.version)) {
+  if (field?.players && (!network.field || field.seed !== network.field.seed || field.version >= network.field.version)) {
     network.field = field;
   }
 }

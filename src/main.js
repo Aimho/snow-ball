@@ -219,13 +219,14 @@ class Snowfield extends Phaser.Scene {
     this.nextSync = time + 150;
     this.syncing = true;
     const call = network.call;
+    const seed = this.seed;
     const { x, y } = this.player;
     const pellets = [...this.pending].slice(0, 32);
     const dash = this.sendDash === true;
     this.sendDash = false;
     try {
       const result = await call('syncMove', [{ x, y, dash, pellets }]);
-      if (call !== network.call || !result?.player) return;
+      if (call !== network.call || seed !== network.field?.seed || !result?.player) return;
       const correctionX = result.player.x - x;
       const correctionY = result.player.y - y;
       if (Math.hypot(correctionX, correctionY) > 1) {
