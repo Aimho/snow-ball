@@ -34,6 +34,19 @@
           <span aria-hidden="true">❄</span> 대시
         </button>
         <p id="dash-state" aria-live="polite">질량 20부터</p>
+        <p id="combat-status" role="status" hidden></p>
+        <section id="death-screen" class="death-screen" aria-labelledby="death-title" hidden>
+          <div class="death-card">
+            <h2 id="death-title">눈덩이가 삼켜졌어요</h2>
+            <p id="death-cause"></p>
+            <dl>
+              <div><dt>최대 질량</dt><dd id="death-peak"></dd></div>
+              <div><dt>사망 시 순위</dt><dd id="death-rank"></dd></div>
+              <div><dt>생존 시간</dt><dd id="death-time"></dd></div>
+            </dl>
+            <button id="respawn" type="button">다시 굴리기</button>
+          </div>
+        </section>
       </section>
       <footer>
         <p id="controls">마우스 · 방향키 · WASD로 이동 <span>SPACE로 대시</span></p>

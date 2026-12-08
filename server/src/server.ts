@@ -3,10 +3,11 @@ import {
   makePellets, pelletCount, speedFor, startMass,
 } from '../../src/rules.js';
 import { advanceBots, claimPellet, fillBots, type Bot } from './bots';
+import { botRespawnMs, resolvePredation, safePosition, shieldMs, type Death } from './combat';
 
 // Start a new room generation so rooms created before ticks were enabled
 // cannot accept players without a running bot simulation.
-const roomPrefix = 'snowfield-v2-';
+const roomPrefix = 'snowfield-v3-';
 const capacity = 16;
 const maxFrameMs = 250;
 
@@ -19,6 +20,11 @@ type Player = {
   lastAt: number;
   dashUntil: number;
   dashReady: number;
+  life: number;
+  bornAt: number;
+  peak: number;
+  shieldUntil: number;
+  death?: Death;
 };
 type Field = {
   seed: number;
@@ -29,14 +35,15 @@ type Field = {
   elapsed: number;
   version: number;
 };
-type Move = { x: number; y: number; dash: boolean; pellets: number[] };
+type Move = { x: number; y: number; dash: boolean; pellets: number[]; life: number };
 
-function spawn(account: string, slot: number, now: number): Player {
+function spawn(account: string, slot: number, now: number, elapsed: number): Player {
   const angle = (slot - 1) * Math.PI * 2 / (capacity - 1);
   const distance = slot === 0 ? 0 : 80;
   return {
     account, x: center + Math.cos(angle) * distance, y: center + Math.sin(angle) * distance,
     mass: startMass, heading: 0, lastAt: now, dashUntil: 0, dashReady: 0,
+    life: 0, bornAt: elapsed, peak: startMass, shieldUntil: elapsed + shieldMs,
   };
 }
 
@@ -61,7 +68,7 @@ async function updateField<T>(roomId: string, mutate: (field: Field) => T | unde
       const members = (await $room.getRoomState()).$users;
       if (Array.isArray(members) && members.length) {
         const now = Date.now();
-        field = newField(members.slice(0, capacity).map((account: string, slot: number) => spawn(account, slot, now)));
+        field = newField(members.slice(0, capacity).map((account: string, slot: number) => spawn(account, slot, now, 0)));
       }
     }
     if (!field) return;
@@ -100,8 +107,8 @@ export class Server {
     await updateField(roomId, (field) => {
       if (field.players.some((player) => player.account === account)) return;
       if (field.players.length >= capacity) throw new Error('Snowfield is full');
-      field.players.push(spawn(account, field.players.length, Date.now()));
-      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot);
+      field.players.push(spawn(account, field.players.length, Date.now(), field.elapsed));
+      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot, field.elapsed);
       return true;
     });
   }
@@ -110,7 +117,7 @@ export class Server {
     if ($sender.account !== account || $sender.roomId !== roomId) return;
     await updateField(roomId, (field) => {
       field.players = field.players.filter((player) => player.account !== account);
-      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot);
+      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot, field.elapsed);
       return true;
     });
   }
@@ -118,14 +125,42 @@ export class Server {
   async $roomTick(deltaMs: number, roomId: string) {
     if (!$sender.isTick || $sender.roomId !== roomId || !roomId.startsWith(roomPrefix)) return;
     if (!Number.isFinite(deltaMs) || deltaMs <= 0) return;
-    await updateField(roomId, (field) => {
+    const events = await updateField(roomId, (field) => {
       if (!field.players.length) return;
-      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot);
       const dt = Math.min(deltaMs, maxFrameMs);
       field.elapsed += dt;
-      advanceBots(field.bots, field.players, makePellets(field.seed), field.bits, field.elapsed, dt);
-      return true;
+      field.nextBot = fillBots(field.bots, field.players.length, field.nextBot, field.elapsed);
+      const humans = field.players.filter((player) => !player.death);
+      const active = [...humans, ...field.bots.filter((bot) => !bot.respawnAt)];
+      for (const bot of field.bots) {
+        if (!bot.respawnAt || field.elapsed < bot.respawnAt) continue;
+        Object.assign(bot, safePosition(active), {
+          mass: startMass, heading: 0, goal: null, nextDecision: 0,
+          respawnAt: 0, shieldUntil: field.elapsed + shieldMs,
+        });
+        active.push(bot);
+      }
+      advanceBots(field.bots, humans, makePellets(field.seed), field.bits, field.elapsed, dt);
+      const eaten = resolvePredation([
+        ...humans.map((player) => ({
+          key: 'player:' + player.account.toLowerCase(), name: '다른 플레이어', cell: player,
+          die(killer: string, rank: number) {
+            player.death = { killer, rank, peak: player.peak, survivedMs: field.elapsed - player.bornAt };
+            player.dashUntil = 0;
+          },
+        })),
+        ...field.bots.filter((bot) => !bot.respawnAt).map((bot) => ({
+          key: 'bot:' + bot.id, name: '봇 ' + (bot.id + 1), cell: bot,
+          die() {
+            bot.respawnAt = field.elapsed + botRespawnMs;
+            bot.goal = null;
+          },
+        })),
+      ], field.elapsed);
+      for (const player of humans) player.peak = Math.max(player.peak, player.mass);
+      return eaten;
     }, true);
+    if (events?.length) await $room.broadcastToRoom('eaten', events);
   }
 
   async syncMove(move: Move) {
@@ -137,6 +172,7 @@ export class Server {
       const index = field.players.findIndex((player) => player.account === $sender.account);
       if (index < 0) return;
       const from = field.players[index];
+      if (from.death || move.life !== from.life) return;
       const now = Date.now();
       const elapsed = Math.min(maxFrameMs, Math.max(0, now - from.lastAt));
       const player = { ...from, lastAt: now };
@@ -162,6 +198,7 @@ export class Server {
         for (const id of move.pellets) claimPellet(field.bits, pellets, id, from, player);
       }
       Object.assign(player, boundPosition(player.x, player.y, player.mass));
+      player.peak = Math.max(player.peak, player.mass);
       field.players[index] = player;
       return { player, field, dashStarted: startDash };
     });
@@ -173,7 +210,15 @@ export class Server {
       const index = field.players.findIndex((player) => player.account === $sender.account);
       if (index < 0) return;
       const previous = field.players[index];
-      field.players[index] = { ...spawn(previous.account, index, Date.now()), dashReady: previous.dashReady };
+      const obstacles = [
+        ...field.players.filter((player) => player !== previous && !player.death),
+        ...field.bots.filter((bot) => !bot.respawnAt),
+      ];
+      field.players[index] = {
+        ...spawn(previous.account, index, Date.now(), field.elapsed),
+        ...safePosition(obstacles),
+        life: previous.life + 1,
+      };
       return field;
     });
   }

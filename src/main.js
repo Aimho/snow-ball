@@ -20,6 +20,13 @@ const dashButton = document.querySelector('#dash');
 const dashStatus = document.querySelector('#dash-state');
 const resetButton = document.querySelector('#reset');
 const roomStatus = document.querySelector('#room-status');
+const respawnButton = document.querySelector('#respawn');
+const deathScreen = document.querySelector('#death-screen');
+const deathCause = document.querySelector('#death-cause');
+const deathPeak = document.querySelector('#death-peak');
+const deathRank = document.querySelector('#death-rank');
+const deathTime = document.querySelector('#death-time');
+const combatStatus = document.querySelector('#combat-status');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const portraitTouch = matchMedia('(pointer: coarse) and (orientation: portrait)');
 const landscapeButton = document.querySelector('#landscape');
@@ -59,6 +66,7 @@ class Snowfield extends Phaser.Scene {
     this.game.canvas.addEventListener('pointerleave', () => { this.mouseSteering = false; });
     dashButton.addEventListener('click', () => { this.dashRequested = true; });
     resetButton.addEventListener('click', () => void this.reset());
+    respawnButton.addEventListener('click', () => void this.reset());
     this.player = { x: center, y: center, mass: startMass, heading: 0 };
     this.dashUntil = this.dashReadyAt = this.dashAngle = this.nextTrail = 0;
     this.dashRequested = this.mouseSteering = false;
@@ -74,11 +82,13 @@ class Snowfield extends Phaser.Scene {
 
   async reset() {
     if (!network.call || this.syncing) return;
+    const call = network.call;
     this.syncing = true;
     resetButton.disabled = true;
+    respawnButton.disabled = true;
     try {
-      const field = await network.call('resetPlayer');
-      if (!field?.players) return;
+      const field = await call('resetPlayer');
+      if (call !== network.call || !field?.players) return;
       this.ready = false;
       this.dashUntil = 0;
       this.pending.clear();
@@ -89,7 +99,7 @@ class Snowfield extends Phaser.Scene {
       roomStatus.textContent = '다시 시작하지 못했습니다. 잠시 후 재시도해 주세요.';
     } finally {
       this.syncing = false;
-      resetButton.disabled = false;
+      respawnButton.disabled = !network.call;
     }
   }
 
@@ -159,6 +169,10 @@ class Snowfield extends Phaser.Scene {
       .fillTriangle(x - r * .45, y - r * .79, x, y - r * 1.42, x + r * .45, y - r * .79);
   }
 
+  drawShield(g, { x, y, mass }) {
+    g.lineStyle(2, 0x2bb59a, .9).strokeCircle(x, y, radiusFor(mass) + 6);
+  }
+
   readField(field, own, time, dt) {
     if (field.seed !== this.seed) {
       this.seed = field.seed;
@@ -171,18 +185,24 @@ class Snowfield extends Phaser.Scene {
       this.bits = field.bits;
       this.drawFood();
     }
-    if (!this.ready) {
+    if (!this.ready || this.player.life !== own.life) {
       Object.assign(this.player, own);
       this.ready = true;
       this.dashReadyAt = time + Math.max(0, own.dashReady - Date.now());
+      this.pending.clear();
+      this.trail.length = 0;
+      this.dashUntil = 0;
+      this.dashRequested = this.sendDash = this.mouseSteering = false;
+      this.drawFood();
     }
     this.player.mass = own.mass;
     this.otherLayer.clear();
     const bots = field.bots ?? [];
     const targets = [
-      ...field.players.filter((player) => player !== own)
+      ...field.players.filter((player) => player !== own && !player.death)
         .map((player) => ({ ...player, key: 'player:' + player.account })),
-      ...bots.map((bot) => ({ ...bot, key: 'bot:' + bot.id, name: '🤖 봇 ' + (bot.id + 1) })),
+      ...bots.filter((bot) => !bot.respawnAt)
+        .map((bot) => ({ ...bot, key: 'bot:' + bot.id, name: '🤖 봇 ' + (bot.id + 1) })),
     ];
     const visible = new Set();
     for (const target of targets) {
@@ -202,6 +222,7 @@ class Snowfield extends Phaser.Scene {
       remote.mass = target.mass;
       remote.heading = target.heading;
       this.drawSnowball(this.otherLayer, remote, true);
+      if (target.shieldUntil > field.elapsed) this.drawShield(this.otherLayer, remote);
       remote.label.setPosition(remote.x, remote.y + radiusFor(remote.mass) + 4)
         .setText((target.name ? target.name + ' · ' : '질량 ') + Math.floor(remote.mass));
     }
@@ -214,19 +235,33 @@ class Snowfield extends Phaser.Scene {
     if (roomStatus.textContent !== label) roomStatus.textContent = label;
   }
 
+  showDeath(death) {
+    if (!death) {
+      deathScreen.hidden = true;
+      return;
+    }
+    if (!deathScreen.hidden) return;
+    deathCause.textContent = death.killer + '에게 먹혔어요.';
+    deathPeak.textContent = Math.floor(death.peak);
+    deathRank.textContent = death.rank + '위';
+    deathTime.textContent = Math.floor(death.survivedMs / 1000) + '초';
+    deathScreen.hidden = false;
+    respawnButton.focus({ preventScroll: true });
+  }
+
   async sync(time) {
     if (this.syncing || time < this.nextSync) return;
     this.nextSync = time + 150;
     this.syncing = true;
     const call = network.call;
     const seed = this.seed;
-    const { x, y } = this.player;
+    const { x, y, life } = this.player;
     const pellets = [...this.pending].slice(0, 32);
     const dash = this.sendDash === true;
     this.sendDash = false;
     try {
-      const result = await call('syncMove', [{ x, y, dash, pellets }]);
-      if (call !== network.call || seed !== network.field?.seed || !result?.player) return;
+      const result = await call('syncMove', [{ x, y, dash, pellets, life }]);
+      if (call !== network.call || seed !== network.field?.seed || life !== this.player.life || !result?.player) return;
       const correctionX = result.player.x - x;
       const correctionY = result.player.y - y;
       if (Math.hypot(correctionX, correctionY) > 1) {
@@ -266,7 +301,8 @@ class Snowfield extends Phaser.Scene {
     }
     const field = network.field;
     const own = field?.players.find((entry) => entry.account.toLowerCase() === network.account.toLowerCase());
-    resetButton.disabled = !own || this.syncing;
+    resetButton.disabled = !own || Boolean(own.death) || this.syncing;
+    respawnButton.disabled = !own || this.syncing;
     if (!own) {
       if (this.ready) {
         this.pending.clear();
@@ -282,6 +318,26 @@ class Snowfield extends Phaser.Scene {
     }
     const dt = Math.min(delta, 50) / 1000;
     this.readField(field, own, time, dt);
+    this.showDeath(own.death);
+    const gain = network.combat;
+    combatStatus.hidden = !gain || gain.until <= performance.now() || Boolean(own.death);
+    if (!combatStatus.hidden) {
+      const label = '포식 +' + Math.floor(gain.gained);
+      if (combatStatus.textContent !== label) combatStatus.textContent = label;
+    }
+    if (own.death) {
+      this.playerLayer.clear();
+      this.trailLayer.clear();
+      this.dashRequested = this.sendDash = this.mouseSteering = false;
+      this.dashUntil = 0;
+      dashButton.disabled = true;
+      Phaser.Input.Keyboard.JustDown(this.keys.SPACE);
+      if (this.pending.size) {
+        this.pending.clear();
+        this.drawFood();
+      }
+      return;
+    }
     const p = this.player;
     const move = this.moveInput();
     if (move.strength) p.heading = move.angle;
@@ -325,6 +381,7 @@ class Snowfield extends Phaser.Scene {
     this.camera.setZoom(Phaser.Math.Linear(this.camera.zoom, targetZoom, 1 - Math.exp(-8 * dt)));
     this.camera.centerOn(p.x, p.y);
     this.drawSnowball(this.playerLayer.clear(), p);
+    if (own.shieldUntil > field.elapsed) this.drawShield(this.playerLayer, p);
     this.updateHud(time);
   }
 

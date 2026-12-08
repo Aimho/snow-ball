@@ -7,6 +7,7 @@ export const network = {
   room: null,
   field: null,
   call: null,
+  combat: null,
 };
 
 const status = document.querySelector('#room-status');
@@ -54,11 +55,19 @@ function Connection() {
     network.room = currentRoomId;
     network.call = (name, args = []) => server.remoteFunction(name, args, { target: 'rs' });
     const unsubscribe = server.subscribeRoomState(currentRoomId, (state) => applySnapshot(state?.field));
+    const stopCombat = server.onRoomMessage(currentRoomId, 'eaten', (events) => {
+      if (!Array.isArray(events)) return;
+      const self = 'player:' + account.toLowerCase();
+      const gained = events.reduce((sum, event) => sum + (event.eater === self ? event.mass : 0), 0);
+      if (gained > 0) network.combat = { gained, until: performance.now() + 1700 };
+    });
     return () => {
       unsubscribe();
+      stopCombat();
       network.call = null;
       network.field = null;
       network.room = null;
+      network.combat = null;
     };
   }, [account, currentRoomId, rsConnected, server, connectionStatus.phase]);
   return null;

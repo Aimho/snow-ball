@@ -1,6 +1,7 @@
 import { boundPosition, center, foods, isEaten, radiusFor, speedFor, startMass } from '../../src/rules.js';
+import { shieldMs } from './combat';
 
-export type Cell = { x: number; y: number; mass: number; heading: number };
+export type Cell = { x: number; y: number; mass: number; heading: number; shieldUntil?: number };
 type Pellet = { x: number; y: number; kind: number };
 const targetCells = 20;
 const refillInterval = 4000;
@@ -9,9 +10,10 @@ export type Bot = Cell & {
   id: number;
   nextDecision: number;
   goal: { x: number; y: number } | null;
+  respawnAt?: number;
 };
 
-export function fillBots(bots: Bot[], humanCount: number, nextId: number) {
+export function fillBots(bots: Bot[], humanCount: number, nextId: number, elapsed: number) {
   const count = humanCount ? Math.max(0, targetCells - humanCount) : 0;
   bots.length = Math.min(bots.length, count);
   while (bots.length < count) {
@@ -26,6 +28,7 @@ export function fillBots(bots: Bot[], humanCount: number, nextId: number) {
       heading,
       nextDecision: 0,
       goal: null,
+      shieldUntil: elapsed + shieldMs,
     });
   }
   return nextId;
@@ -46,19 +49,18 @@ export function claimPellet(bits: number[], pellets: Pellet[], id: number, from:
   to.mass += food.mass;
 }
 
-function chooseGoal(bot: Bot, rivals: Cell[], pellets: Pellet[], bits: number[]) {
+function chooseGoal(bot: Bot, rivals: Cell[], pellets: Pellet[], bits: number[], elapsed: number) {
   let threat: Cell | undefined;
   let prey: Cell | undefined;
   let threatRange = 150;
   let preyRange = 105;
   for (const rival of rivals) {
-    if (rival === bot) continue;
+    if (rival === bot || (bot.shieldUntil ?? 0) > elapsed || (rival.shieldUntil ?? 0) > elapsed) continue;
     const distance = Math.hypot(rival.x - bot.x, rival.y - bot.y);
     if (rival.mass >= bot.mass * 1.25 && distance < threatRange) {
       threat = rival;
       threatRange = distance;
-    } else if (bot.mass >= rival.mass * 1.25 && distance < preyRange
-      && distance > radiusFor(bot.mass) + radiusFor(rival.mass) + 14) {
+    } else if (bot.mass >= rival.mass * 1.25 && distance < preyRange) {
       prey = rival;
       preyRange = distance;
     }
@@ -86,10 +88,11 @@ function chooseGoal(bot: Bot, rivals: Cell[], pellets: Pellet[], bits: number[])
 }
 
 export function advanceBots(bots: Bot[], humans: Cell[], pellets: Pellet[], bits: number[], elapsed: number, dt: number) {
-  const rivals = [...humans, ...bots];
-  for (const bot of bots) {
+  const activeBots = bots.filter((bot) => !bot.respawnAt);
+  const rivals = [...humans, ...activeBots];
+  for (const bot of activeBots) {
     if (elapsed >= bot.nextDecision) {
-      bot.goal = chooseGoal(bot, rivals, pellets, bits);
+      bot.goal = chooseGoal(bot, rivals, pellets, bits, elapsed);
       // Stagger each bot's reactions across 400–800 ms of room time.
       bot.nextDecision = elapsed + 400 + (bot.id * 173 % 401);
     }
