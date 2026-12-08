@@ -67,7 +67,7 @@ cd server
 npm run dev
 # or
 npx -y @agent8/gameserver-node dev
-# for debugging : npx -y @agent8/gameserver-node dev --no-minify 
+# for debugging : npx -y @agent8/gameserver-node dev --no-minify
 ```
 
 Available commands in dev server:
@@ -157,7 +157,7 @@ export class Server {
   async hash(message: string): Promise<string> {
     return CryptoJS.SHA256(message).toString();
   }
-  
+
   async shuffle(items: any[]): Promise<any[]> {
     return _.shuffle(items);
   }
