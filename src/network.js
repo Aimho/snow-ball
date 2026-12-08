@@ -18,9 +18,7 @@ export function applySnapshot(field) {
 }
 
 function Connection() {
-  const { account, connected, rsConnected, currentRoomId, server, joinRoom, connectionStatus } = useGameServer({
-    verse: import.meta.env.VITE_AGENT8_VERSE,
-  });
+  const { account, connected, rsConnected, currentRoomId, server, joinRoom, connectionStatus } = useGameServer();
 
   useEffect(() => {
     if (!connected || currentRoomId) return;
