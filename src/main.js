@@ -18,7 +18,6 @@ const stageLabel = document.querySelector('#stage');
 const growthMeter = document.querySelector('#growth');
 const dashButton = document.querySelector('#dash');
 const dashStatus = document.querySelector('#dash-state');
-const resetButton = document.querySelector('#reset');
 const roomStatus = document.querySelector('#room-status');
 const respawnButton = document.querySelector('#respawn');
 const deathScreen = document.querySelector('#death-screen');
@@ -65,8 +64,7 @@ class Snowfield extends Phaser.Scene {
     });
     this.game.canvas.addEventListener('pointerleave', () => { this.mouseSteering = false; });
     dashButton.addEventListener('click', () => { this.dashRequested = true; });
-    resetButton.addEventListener('click', () => void this.reset());
-    respawnButton.addEventListener('click', () => void this.reset());
+    respawnButton.addEventListener('click', () => void this.respawn());
     this.player = { x: center, y: center, mass: startMass, heading: 0 };
     this.dashUntil = this.dashReadyAt = this.dashAngle = this.nextTrail = 0;
     this.dashRequested = this.mouseSteering = false;
@@ -80,14 +78,13 @@ class Snowfield extends Phaser.Scene {
     this.drawSnowball(this.playerLayer, this.player);
   }
 
-  async reset() {
+  async respawn() {
     if (!network.call || this.syncing) return;
     const call = network.call;
     this.syncing = true;
-    resetButton.disabled = true;
     respawnButton.disabled = true;
     try {
-      const field = await call('resetPlayer');
+      const field = await call('respawnPlayer', [this.player.life]);
       if (call !== network.call || !field?.players) return;
       this.ready = false;
       this.dashUntil = 0;
@@ -301,7 +298,6 @@ class Snowfield extends Phaser.Scene {
     }
     const field = network.field;
     const own = field?.players.find((entry) => entry.account.toLowerCase() === network.account.toLowerCase());
-    resetButton.disabled = !own || Boolean(own.death) || this.syncing;
     respawnButton.disabled = !own || this.syncing;
     if (!own) {
       if (this.ready) {

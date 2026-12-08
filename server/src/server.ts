@@ -204,12 +204,13 @@ export class Server {
     });
   }
 
-  async resetPlayer() {
+  async respawnPlayer(life: number) {
     if (!$sender.roomId.startsWith(roomPrefix)) return;
     return updateField($sender.roomId, (field) => {
       const index = field.players.findIndex((player) => player.account === $sender.account);
       if (index < 0) return;
       const previous = field.players[index];
+      if (!previous.death || previous.life !== life) return;
       const obstacles = [
         ...field.players.filter((player) => player !== previous && !player.death),
         ...field.bots.filter((bot) => !bot.respawnAt),

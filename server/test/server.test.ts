@@ -98,9 +98,7 @@ describe('Shared snowfield', () => {
     expect(second.player.mass).toBe(10);
     expect(second.field.bits[0]).toBe(1);
     expect(second.field.players.find((p: any) => p.account === alice).mass).toBe(11);
-    const reset = await server.resetPlayer();
-    expect(reset.players.find((p: any) => p.account === bob).mass).toBe(10);
-    expect(reset.bits[0]).toBe(1);
+    expect(await server.respawnPlayer(0)).toBe(undefined);
   });
 });
 
@@ -131,12 +129,13 @@ describe('Server predation and respawn', () => {
     player(server, bob);
     const rejected = await server.syncMove({ life: 0, x: 2800, y: 2200, dash: false, pellets: [] });
     expect(rejected).toBe(undefined);
-    const reset = await server.resetPlayer();
+    const reset = await server.respawnPlayer(0);
     const reborn = reset.players[1];
     expect(reborn.death).toBe(undefined);
     expect(reborn.mass).toBe(10);
     expect(reborn.life).toBe(1);
     expect(reborn.shieldUntil - reset.elapsed).toBe(2000);
+    expect(await server.respawnPlayer(0)).toBe(undefined);
     const stale = await server.syncMove({ life: 0, x: reborn.x, y: reborn.y, dash: false, pellets: [] });
     expect(stale).toBe(undefined);
     for (let i = 0; i < 6; i++) await server.simulateTick(room, 200);
